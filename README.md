@@ -34,6 +34,8 @@ This repository provides reusable PHP libraries and command-line tools for autom
 ### Email management
 
 - Create, list, update, and delete email forwards through the 20i API.
+- List mailboxes and reset their passwords in batches, verified through
+  `lastPasswordChange`, with credentials kept out of logs.
 - Verify every mutation by re-listing, so a silently ignored API call fails
   loudly instead of reporting success.
 - Support individual and batch-oriented workflows.
@@ -130,7 +132,8 @@ For DNS-specific behavior, propagation considerations, and batch examples, see [
 │   ├── cli.php             Common CLI helpers and exit codes
 │   ├── config.php          API credential loading
 │   ├── dns.php             DNS validation, packets, queries, and payloads
-│   ├── email.php           Email forward parsing, listing, and payloads
+│   ├── diagnostics.php     PHP diagnostics routing (stderr; vendored deprecations dropped)
+│   ├── email.php           Email forward and mailbox helpers, payloads, password generator
 │   ├── env.php             Lightweight .env loader
 │   ├── package.php         Package, domain, and name-mapping helpers
 │   └── zone-records.php    Stored-zone record normalization (incl. ref ids)
