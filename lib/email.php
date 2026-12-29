@@ -561,6 +561,24 @@ function runUpdateStateMachine(
  */
 function emitForwarderLine(array $payload): bool
 {
+    return emitListLine(
+        $payload,
+        'forwarders',
+        'forwarder data could not be JSON-encoded'
+    );
+}
+
+/**
+ * Print one per-domain payload carrying a list under $listKey as a JSON
+ * Lines row on stdout, degrading instead of vanishing on an encode
+ * failure: the list is dropped, an "encode" error is recorded, and the
+ * domain/ok/packageId fields survive.
+ *
+ * @param array<string,mixed> $payload
+ * @return bool True when the full payload encoded cleanly.
+ */
+function emitListLine(array $payload, string $listKey, string $encodeError): bool
+{
     $encoded = json_encode(
         $payload,
         JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
@@ -576,8 +594,8 @@ function emitForwarderLine(array $payload): bool
         'domain' => is_string($payload['domain'] ?? null) ? $payload['domain'] : null,
         'ok' => (bool) ($payload['ok'] ?? false),
         'packageId' => $payload['packageId'] ?? null,
-        'forwarders' => [],
-        'errors' => ['encode' => 'forwarder data could not be JSON-encoded'],
+        $listKey => [],
+        'errors' => ['encode' => $encodeError],
     ];
 
     foreach ((array) ($payload['errors'] ?? []) as $key => $message) {
