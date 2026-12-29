@@ -1,5 +1,9 @@
 <?php
 
+// First, so deprecations raised while loading the vendored client are routed too.
+require_once __DIR__ . '/diagnostics.php';
+\SoftwareWrap\TwentyI\Diagnostics\install();
+
 require_once __DIR__ . '/env.php';
 require_once __DIR__ . '/config.php';
 

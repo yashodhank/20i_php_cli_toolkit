@@ -8,6 +8,7 @@ The `lib/` directory contains shared code used by the command-line tools under `
 |---|---|
 | `bootstrap.php` | Loads configuration and the 20i PHP API classes required by command-line scripts. |
 | `cli.php` | Defines shared CLI exit codes and helpers for errors, prompts, and standard-input processing. |
+| `diagnostics.php` | Routes PHP diagnostics to stderr and drops the vendored client's deprecations; installed first by `bootstrap.php`. |
 | `config.php` | Loads the repository `.env` file and exposes the configured 20i API key. |
 | `dns.php` | Provides TXT validation, 20i payload construction, authoritative DNS querying, DNS packet parsing, and StackDNS helpers. |
 | `env.php` | Implements the lightweight `.env` parser used by `config.php`. |
@@ -21,6 +22,7 @@ The directory also contains `20i-api-modules/`, which is the 20i PHP API library
 
 It:
 
+- installs `diagnostics.php` so PHP notices and vendored deprecations never reach stdout;
 - loads `env.php` and `config.php`;
 - obtains the API key through `config.php`;
 - loads the required 20i API exception, authentication, REST, control-panel, and services classes from `lib/20i-api-modules/`.

@@ -24,6 +24,8 @@ cd /Users/kritananda/Projects/20i_php_cli_toolkit
 | Move a domain between packages | `php scripts/domain/move-domain.php <src-pkg-domain> <dst-pkg-domain> <domain>` | moved + verified |
 | List email forwards | `php scripts/email/list-forwards.php <package-domain>` | JSON line per domain |
 | Create / delete / update a forward | `php scripts/email/{create,delete,update}-forward.php …` | done + re-list verified |
+| List mailboxes | `php scripts/email/list-mailboxes.php <package-domain>` | JSON line per domain |
+| Reset mailbox passwords | `php scripts/email/reset-mailbox-password.php --credentials-file creds.txt < mailboxes.txt` | reset + `lastPasswordChange` verified |
 
 Golden rules:
 
@@ -50,6 +52,8 @@ Reusable PHP CLIs for a 20i reseller account:
 | Replace a TXT record | `scripts/dns/replace-records.php` | Yes | Production |
 | Dump DNS records | `scripts/dns/dump-records.php` | No | Production |
 | List email forwards | `scripts/email/list-forwards.php` | No | Production |
+| List mailboxes | `scripts/email/list-mailboxes.php` | No | Production |
+| Reset mailbox passwords | `scripts/email/reset-mailbox-password.php` | Yes | Production (verified live read; reset shape live-proven 2026-12-29) |
 | Create email forwards | `scripts/email/create-forward.php` | Yes | Production (rewritten on `lib/bootstrap.php`, 2026-08) |
 | Delete email forwards | `scripts/email/delete-forward.php` | Yes | Production |
 | Update email forwards | `scripts/email/update-forward.php` | Yes | Production |
@@ -112,7 +116,7 @@ Never print `.env` contents in logs, tickets, or agent transcripts.
 
 ### Deprecations on PHP 8.5
 
-The vendored 20i client emits deprecation notices (`implicitly nullable $scopes`, `curl_close()`). They print to **stderr**, do not affect exit codes, and are not errors. Silence them locally with `error_reporting=E_ALL & ~E_DEPRECATED` if your log pipeline needs clean stderr.
+The vendored 20i client emits deprecation notices (`implicitly nullable $scopes`, `curl_close()`). `lib/bootstrap.php` installs `lib/diagnostics.php` first, which drops deprecations raised inside `lib/20i-api-modules/` (the submodule is not edited) and sends every other PHP diagnostic to **stderr**, so stdout stays clean for JSON Lines and credentials. Deprecations in the toolkit's own code still reach stderr. Upstream (`LunarDevelopment/20iRestModule`) has no fix yet; if one lands, the filter becomes a harmless no-op.
 
 ### Smoke test (read-only)
 
@@ -351,7 +355,23 @@ Key semantics (details in `scripts/email/README.md`):
   surfaces as a per-item failure, never false success.
 - Update creates the new destination first, then deletes the old; a failure
   in between leaves both active and reports `NEEDS MANUAL DELETE`.
-- Catch-all and wildcard forwards are refused; mailboxes are out of scope.
+- Catch-all and wildcard forwards are refused.
+
+Mailbox commands (details in `scripts/email/README.md`):
+
+```text
+php scripts/email/list-mailboxes.php <package-domain> [...]       # read-only JSON Lines
+php scripts/email/reset-mailbox-password.php [--dry-run] [--yes] [--credentials-file P] \
+    [--print-credentials] [--format jsonl|whatsapp] <local@domain> [<password>]
+```
+
+- A reset is verified through `lastPasswordChange` on a re-list (the API
+  reply proves nothing). Unverified resets write no credential.
+- Generated passwords are WhatsApp-safe (no `0 O 1 l I`, no `* _ ~`
+  backtick or space, one of `@ # % !` at most) and go only to a `0600`
+  file or stdout, never stderr. `--format whatsapp` prints the address and
+  the password on separate lines, no markdown.
+- Always `--dry-run` first; a reset locks out the mailbox's current users.
 
 ---
 
@@ -657,7 +677,8 @@ Report exit codes verbatim.
 | Dump zone / verify publication | `dump-records.php` | Read-only; api + authoritative dns sources |
 | List email forwards | `list-forwards.php` | Read-only JSON Lines |
 | Create/delete/update email forwards | `{create,delete,update}-forward.php` | §7; re-list verified |
-| Non-TXT adds / mailboxes | — | Not implemented |
+| List mailboxes / reset mailbox passwords | `list-mailboxes.php`, `reset-mailbox-password.php` | §7; reset verified via `lastPasswordChange` |
+| Non-TXT adds / mailbox create, delete, quota | — | Not implemented |
 | List packages | — | `exists.php --verbose` per domain, or custom `GET /package` snippet |
 | SSO / Stack users | — | Needs the auth client key; not in this toolkit |
 
