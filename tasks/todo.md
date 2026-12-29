@@ -39,7 +39,7 @@ failures (dns/dump 53, dns/mutation 85, domain/move-ordering 23,
 domain/package-helpers 59, domain/snapshot 28, email/forward 57,
 email/update-state-machine 16). There is no test runner and no CI.
 
-- [ ] B1 (fix): vendored-client deprecations on PHP 8.4/8.5+ (implicit nullable
+- [x] B1 (fixed): vendored-client deprecations on PHP 8.4/8.5+ (implicit nullable
       `$scopes`, `curl_close()`) print to STDOUT in every script that does not
       install its own handler (10 of 12 scripts), corrupting piped output.
       Reproduced here: `Deprecated: ...Authentication.php on line 61` on
@@ -47,7 +47,7 @@ email/update-state-machine 16). There is no test runner and no CI.
       installed first thing by `lib/bootstrap.php`. It drops deprecations
       whose file is under `lib/20i-api-modules/` and routes everything else to
       stderr.
-- [ ] B2 (fix): `emitForwarderLine()` and `Cli\emitDomainLine()` duplicate the
+- [x] B2 (fixed): `emitForwarderLine()` and `Cli\emitDomainLine()` duplicate the
       same encode-with-degrade logic; a third copy would be needed for
       mailboxes. Factor the email one into a keyed helper (behavior unchanged,
       covered by existing tests).
@@ -57,10 +57,9 @@ email/update-state-machine 16). There is no test runner and no CI.
       `RuntimeException` when `API_KEY` is missing; scripts that `require`
       bootstrap outside a `try` (e.g. `dump-records.php`) die with a PHP stack
       trace instead of `Error: ...` and exit 255.
-- [ ] B5 (note): `tests/README.md` describes files that do not exist
-      (`test-create-forward.php`, `docs/setup.md` prerequisites, API key
-      needed). Real tests are offline probes. Add a one-command runner and
-      correct the README.
+- [x] B5 (fixed): `tests/README.md` described files that do not exist
+      (`test-create-forward.php`, API key needed). Real tests are offline
+      probes. Added `tests/run-all.sh` and rewrote the README.
 - [ ] B6 (note): vendored REST client swallows HTTP 404 into `null` via
       `trigger_error`; the toolkit already guards this in `assertApiResponse()`
       for email. The DNS and package paths should be audited for the same
@@ -72,7 +71,7 @@ email/update-state-machine 16). There is no test runner and no CI.
 
 ## C. Business-use additions, highest value first
 
-1. [ ] Mailbox lifecycle (this PR delivers list + password reset):
+1. [~] Mailbox lifecycle (this PR delivers list + password reset):
    - list-mailboxes, reset-mailbox-password (this PR)
    - create-mailbox, delete-mailbox, set-mailbox-quota, enable/disable
      (payload shapes not yet proven live; need a supervised smoke test)
@@ -84,23 +83,24 @@ email/update-state-machine 16). There is no test runner and no CI.
 4. [ ] Offboarding bundle: disable mailbox, add forward, set autoresponder.
 5. [ ] Package-level audit/export (JSON Lines) for WHMCS reconciliation.
 6. [ ] Ticket-reply endpoints once the new spec is imported (A).
-7. [ ] Test runner script + CI workflow (see B5).
+7. [~] Test runner script done (`tests/run-all.sh`); CI workflow still to do
+   (needs submodule checkout).
 
 ## D. Implementation checklist (this PR)
 
 - [x] Branch `feat/email-mailboxes` off `origin/main` in a separate worktree
       (the primary checkout has unrelated uncommitted work; not touched).
-- [ ] Commit 1: `docs: add plan` (this file).
-- [ ] Commit 2: `fix(bootstrap)`: `lib/diagnostics.php` + bootstrap hook + tests.
-- [ ] Commit 3: `refactor(email)`: keyed JSON-line encoder helper.
-- [ ] Commit 4: `feat(email)`: mailbox helpers in `lib/email.php` (list/parse,
+- [x] Commit 1: `docs: add plan` (this file).
+- [x] Commit 2: `fix(bootstrap)`: `lib/diagnostics.php` + bootstrap hook + tests.
+- [x] Commit 3: `refactor(email)`: keyed JSON-line encoder helper.
+- [x] Commit 4: `feat(email)`: mailbox helpers in `lib/email.php` (list/parse,
       payload builder, password generator, verification) + offline tests.
-- [ ] Commit 5: `feat(email)`: `scripts/email/list-mailboxes.php`.
-- [ ] Commit 6: `feat(email)`: `scripts/email/reset-mailbox-password.php`
+- [x] Commit 5: `feat(email)`: `scripts/email/list-mailboxes.php`.
+- [x] Commit 6: `feat(email)`: `scripts/email/reset-mailbox-password.php`
       (stdin batch, `--dry-run`, `--yes`, generated passwords, 0600
       credentials file, WhatsApp-safe output, `lastPasswordChange` verify).
-- [ ] Commit 7: docs (email README, handbook, api-coverage, tests README).
-- [ ] Verify: all test files green; `--help`/`--dry-run` smoke; live read-only
+- [x] Commit 7: docs (email README, handbook, api-coverage, tests README).
+- [x] Verify: all test files green; `--help`/`--dry-run` smoke; live read-only
       `list-mailboxes` only.
 - [ ] Push, PR into `main` (no `dev` branch exists). Do not merge.
 
@@ -113,4 +113,25 @@ password alone on the next, no markdown. Test asserts the charset.
 
 ## Review
 
-(filled in at the end)
+**Delivered**
+- `lib/diagnostics.php` + bootstrap hook: vendored PHP 8.4/8.5 deprecations
+  no longer reach stdout; submodule untouched. Upstream has no fix.
+- `lib/email.php`: mailbox listing/parse, update-password payload,
+  `lastPasswordChange` verification, WhatsApp-safe password generator,
+  credential formatters; `emitListLine()` shared encoder.
+- `scripts/email/list-mailboxes.php`, `scripts/email/reset-mailbox-password.php`.
+- Tests: 426 checks in 10 files, all green (baseline 321 in 7). New:
+  diagnostics 8, mailbox helpers 56 (incl. 2000-password charset check),
+  end-to-end scripts against a local fake API 41. `tests/run-all.sh`.
+- Live, read-only only: `list-mailboxes.php` and `reset-mailbox-password.php
+  --dry-run` against one real package. No POST was sent live.
+
+**Not done / follow-ups**
+- Newer 20i spec not obtained (login-gated); ticket-reply endpoints unknown.
+- Mailbox create/delete/quota/enable-disable (shapes unproven).
+- B3, B4, B6, B7, B8 left as notes; C2-C6 not started; no CI workflow.
+- The reset POST shape was proven live by the operator earlier; this PR never
+  exercised it against the live API, only the offline fake.
+- The primary checkout has uncommitted egress wiring in `lib/bootstrap.php`;
+  this PR also edits `bootstrap.php` (adds 4 lines at the top), so expect a
+  trivial textual conflict when that work is committed.
