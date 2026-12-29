@@ -608,3 +608,362 @@ function emitListLine(array $payload, string $listKey, string $encodeError): boo
 
     return false;
 }
+
+/*
+ * Mailbox helpers.
+ *
+ * LIVE-PROVEN 2026-12-29 (read-only listing plus one operator-run reset),
+ * none of it documented in docs/20i.apib:
+ *   GET  /package/{id}/email/{domain}/mailbox
+ *        -> {"name":"<domain>","mailbox":[{"id":"m123","local":"info",
+ *           "enabled":true,"lastPasswordChange":"...","quotaMB":..,
+ *           "usageMB":..,...}]}
+ *   POST /package/{id}/email/{domain}
+ *        {"update":{"<mailboxId>":{"password":"<new>"}}}
+ *        -> {"result":{"result":[],"name":"<domain>"}}
+ * The reply says nothing about success, so a reset is verified by
+ * re-listing: lastPasswordChange must change.
+ */
+
+const MAILBOX_PASSWORD_MIN_LENGTH = 12;
+const MAILBOX_PASSWORD_MAX_LENGTH = 128;
+
+/*
+ * Generated-password alphabet, safe to paste from WhatsApp and to read
+ * aloud: no 0 O 1 l I look-alikes, and none of * _ ~ ` (WhatsApp formatting
+ * markers) or whitespace. At most one symbol, drawn from @ # % !.
+ */
+const PASSWORD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const PASSWORD_LOWER = 'abcdefghijkmnopqrstuvwxyz';
+const PASSWORD_DIGITS = '23456789';
+const PASSWORD_SYMBOLS = '@#%!';
+
+/**
+ * Parse a mailbox address of the form local@domain.
+ *
+ * Same rules as forward subjects: lowercased, catch-all and wildcard
+ * refused.
+ *
+ * @return array{local:string,domain:string}
+ * @throws InvalidArgumentException When the spec is not a usable mailbox.
+ */
+function parseMailboxSpec(string $spec): array
+{
+    $separator = strrpos($spec, '@');
+    $local = $separator === false ? '' : trim(substr($spec, 0, $separator));
+
+    if ($separator !== false && (isCatchAllSubject($local) || isWildcardSubject($local))) {
+        throw new InvalidArgumentException(
+            "Refusing catch-all or wildcard mailbox '{$spec}': name one "
+            . 'mailbox explicitly.'
+        );
+    }
+
+    try {
+        return parseForwardSpec($spec);
+    } catch (InvalidArgumentException $exception) {
+        throw new InvalidArgumentException(
+            str_replace('forward spec', 'mailbox spec', $exception->getMessage())
+        );
+    }
+}
+
+/**
+ * Reduce a mailbox listing response to the fields operators need.
+ *
+ * Entries without a string id or local part are dropped (they cannot be
+ * addressed safely). A mailbox list keyed by ID is tolerated alongside a
+ * plain list.
+ *
+ * @param array<mixed> $response Decoded GET .../mailbox reply.
+ * @return array<int,array<string,mixed>>
+ */
+function extractMailboxes(array $response): array
+{
+    $entries = isset($response['mailbox']) && is_array($response['mailbox'])
+        ? $response['mailbox']
+        : [];
+    $mailboxes = [];
+
+    foreach ($entries as $entry) {
+        if (
+            !is_array($entry)
+            || !isset($entry['id'], $entry['local'])
+            || !is_string($entry['id'])
+            || !is_string($entry['local'])
+            || $entry['id'] === ''
+            || $entry['local'] === ''
+        ) {
+            continue;
+        }
+
+        $mailboxes[] = [
+            'id' => $entry['id'],
+            'local' => $entry['local'],
+            'enabled' => $entry['enabled'] ?? null,
+            'lastPasswordChange' => $entry['lastPasswordChange'] ?? null,
+            'quotaMB' => $entry['quotaMB'] ?? null,
+            'usageMB' => $entry['usageMB'] ?? null,
+            'receive' => $entry['receive'] ?? null,
+            'send' => $entry['send'] ?? null,
+            'serviceLevel' => $entry['serviceLevel'] ?? null,
+        ];
+    }
+
+    return $mailboxes;
+}
+
+/**
+ * Fetch the mailboxes of one domain on a package.
+ *
+ * @return array<int,array<string,mixed>>
+ * @throws RuntimeException When the API swallows a 404 for the route.
+ */
+function listMailboxes(Services $servicesApi, string $packageId, string $domain): array
+{
+    $response = $servicesApi->getWithFields(
+        '/package/' . rawurlencode($packageId)
+            . '/email/' . rawurlencode($domain) . '/mailbox'
+    );
+
+    return extractMailboxes(assertApiResponse(
+        $response,
+        "mailboxes of {$domain} on package {$packageId}"
+    ));
+}
+
+/**
+ * Find a mailbox by local part, case-insensitively.
+ *
+ * @param array<int,array<string,mixed>> $mailboxes
+ * @return array<string,mixed>|null
+ */
+function findMailbox(array $mailboxes, string $local): ?array
+{
+    foreach ($mailboxes as $mailbox) {
+        if (sameAddress($mailbox['local'], $local)) {
+            return $mailbox;
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Refuse a password that is empty, too short, too long, or not printable
+ * ASCII without spaces. The value is never echoed in the message.
+ *
+ * @throws InvalidArgumentException When the password is unusable.
+ */
+function assertUsableMailboxPassword(string $password): void
+{
+    $length = strlen($password);
+
+    if ($length < MAILBOX_PASSWORD_MIN_LENGTH || $length > MAILBOX_PASSWORD_MAX_LENGTH) {
+        throw new InvalidArgumentException(
+            'A mailbox password must be ' . MAILBOX_PASSWORD_MIN_LENGTH
+            . '-' . MAILBOX_PASSWORD_MAX_LENGTH . ' characters.'
+        );
+    }
+
+    if (preg_match('/^[\x21-\x7E]+$/', $password) !== 1) {
+        throw new InvalidArgumentException(
+            'A mailbox password may contain printable ASCII only, '
+            . 'with no spaces.'
+        );
+    }
+}
+
+/**
+ * Generate a strong password that is safe to copy from WhatsApp.
+ *
+ * Letters and digits without look-alikes, at least two of each class,
+ * plus exactly one of @ # % ! placed away from both ends (so trailing
+ * punctuation is never trimmed when pasted). Uses random_int().
+ *
+ * @throws InvalidArgumentException When the length is out of range.
+ */
+function generateMailboxPassword(int $length = 20): string
+{
+    if ($length < MAILBOX_PASSWORD_MIN_LENGTH || $length > MAILBOX_PASSWORD_MAX_LENGTH) {
+        throw new InvalidArgumentException('Unsupported password length.');
+    }
+
+    $pick = static function (string $alphabet): string {
+        return $alphabet[random_int(0, strlen($alphabet) - 1)];
+    };
+
+    $characters = [];
+
+    foreach ([PASSWORD_UPPER, PASSWORD_LOWER, PASSWORD_DIGITS] as $alphabet) {
+        $characters[] = $pick($alphabet);
+        $characters[] = $pick($alphabet);
+    }
+
+    $all = PASSWORD_UPPER . PASSWORD_LOWER . PASSWORD_DIGITS;
+
+    while (count($characters) < $length - 1) {
+        $characters[] = $pick($all);
+    }
+
+    // Fisher-Yates with a CSPRNG; shuffle() is not cryptographically secure.
+    for ($index = count($characters) - 1; $index > 0; $index--) {
+        $swap = random_int(0, $index);
+        [$characters[$index], $characters[$swap]] =
+            [$characters[$swap], $characters[$index]];
+    }
+
+    array_splice(
+        $characters,
+        random_int(1, count($characters) - 1),
+        0,
+        [$pick(PASSWORD_SYMBOLS)]
+    );
+
+    return implode('', $characters);
+}
+
+/**
+ * Build the payload that sets mailbox passwords, keyed by mailbox ID.
+ *
+ * @param array<string,string> $passwordsById
+ * @return array<string,mixed>
+ * @throws InvalidArgumentException When an ID or password is unusable.
+ */
+function buildMailboxPasswordPayload(array $passwordsById): array
+{
+    if ($passwordsById === []) {
+        throw new InvalidArgumentException(
+            'Refusing to build a password payload without mailboxes.'
+        );
+    }
+
+    $update = [];
+
+    foreach ($passwordsById as $id => $password) {
+        $id = (string) $id;
+
+        // An all-digit ID would become a PHP int key and could encode as a list.
+        if ($id === '' || preg_match('/^(?!\d+$)\S+$/', $id) !== 1) {
+            throw new InvalidArgumentException('Unusable mailbox ID in a password payload.');
+        }
+
+        assertUsableMailboxPassword((string) $password);
+        $update[$id] = ['password' => (string) $password];
+    }
+
+    return ['update' => $update];
+}
+
+/**
+ * Set one mailbox password. The caller must verify by re-listing.
+ *
+ * @throws RuntimeException When the API swallows a 404 for the route.
+ *         The message never contains the password.
+ */
+function setMailboxPassword(
+    Services $servicesApi,
+    string $packageId,
+    string $domain,
+    string $mailboxId,
+    string $password
+): void {
+    $response = $servicesApi->postWithFields(
+        '/package/' . rawurlencode($packageId)
+            . '/email/' . rawurlencode($domain),
+        buildMailboxPasswordPayload([$mailboxId => $password])
+    );
+
+    if ($response === null) {
+        throw new RuntimeException(
+            "The 20i API returned no data resetting the password (a 404 on "
+            . "the email route for '{$domain}' was swallowed by the REST "
+            . 'client). The password was NOT changed.'
+        );
+    }
+}
+
+/**
+ * Determine whether a mailbox's lastPasswordChange moved.
+ *
+ * The API's reply to a reset is empty of evidence, so this is the only
+ * proof. Equal values, or no value on either side, are not proof.
+ *
+ * @param mixed $before lastPasswordChange before the reset.
+ * @param mixed $after lastPasswordChange after the reset.
+ */
+function passwordChangeObserved($before, $after): bool
+{
+    if (!is_scalar($after) || (string) $after === '') {
+        return false;
+    }
+
+    return !is_scalar($before) || (string) $before !== (string) $after;
+}
+
+/**
+ * Re-list until the mailbox's lastPasswordChange differs from $before.
+ *
+ * @param callable():array<int,array<string,mixed>> $fetchMailboxes
+ * @param mixed $before
+ * @param (callable(int):void)|null $sleep Injected for tests.
+ */
+function verifyMailboxPasswordChanged(
+    callable $fetchMailboxes,
+    string $mailboxId,
+    $before,
+    int $attempts = 3,
+    ?callable $sleep = null
+): bool {
+    $sleep = $sleep ?? static function (int $seconds): void {
+        sleep($seconds);
+    };
+
+    for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+        foreach ($fetchMailboxes() as $mailbox) {
+            if (
+                $mailbox['id'] === $mailboxId
+                && passwordChangeObserved($before, $mailbox['lastPasswordChange'])
+            ) {
+                return true;
+            }
+        }
+
+        if ($attempt < $attempts) {
+            $sleep(1);
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Format one credential for output.
+ *
+ * Styles: "jsonl" (one JSON object per line) and "whatsapp" (the address
+ * on one line, the password alone on the next, entries separated by a
+ * blank line, no markdown, so it pastes cleanly into a chat).
+ *
+ * @throws InvalidArgumentException On an unknown style.
+ */
+function formatCredential(string $style, string $email, string $password, bool $first): string
+{
+    if ($style === 'whatsapp') {
+        return ($first ? '' : "\n") . $email . "\n" . $password . "\n";
+    }
+
+    if ($style === 'jsonl') {
+        $encoded = json_encode(
+            ['email' => $email, 'password' => $password],
+            JSON_UNESCAPED_SLASHES
+        );
+
+        if ($encoded === false) {
+            throw new RuntimeException('Unable to encode a credential row.');
+        }
+
+        return $encoded . "\n";
+    }
+
+    throw new InvalidArgumentException("Unknown credential style '{$style}'.");
+}
